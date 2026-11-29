@@ -73,3 +73,6 @@ struct DetectDebug {
 
 // 单帧检测：输入一张彩色图，返回装甲板候选列表        debug 为可选输出，传 nullptr 表示不需要调试图（视频逐帧时用）
 vector<Armor> detect_armors(const Mat &image, DetectDebug *debug = nullptr);
+
+// 静态图主流程
+int run_image(const string &path);

@@ -340,7 +340,7 @@ static int process_frame(Mat &frame, int frame_id, const Video &video,ofstream &
     // 画信息面板
     draw_information_panel(canva, frame_id, video, candidates);
 
-    // 检测重投影误差和粗略深度核对
+    // 重投影误差和粗略深度核对
     if (frame_id%333==0) {
         Mat reproject_canva=canva.clone();
         bool have_valid_pose=false;
