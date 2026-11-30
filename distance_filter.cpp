@@ -29,12 +29,14 @@ double DistanceFilter::update(double distance) {
     double distance_mid;
     vector<double> distances_sorted=distances;
     sort(distances_sorted.begin(),distances_sorted.end());
+
     if (distances.size()%2==1) {
         distance_mid=distances_sorted[(distances.size()-1)/2];
     }
     else {
         distance_mid=(distances_sorted[(distances.size()/2)-1]+distances_sorted[distances.size()/2])/2;
     }
+
     distance_filter+=0.2*(distance_mid-distance_filter);
     return distance_filter;
 }
@@ -56,6 +58,10 @@ int run_filter_test() {
     double part1_after_error_sum=0;
     double part2_before_error_sum=0;
     double part2_after_error_sum=0;
+
+    // 记录阶跃响应延迟相关数据
+    int in_range_count = 0;     // 连续落在范围内的样本数
+    int response_start_n = -1;  // 首次连续达标的起始序号，-1表示尚未找到
 
     // 测试主循环
     for (int n=0;n<601;n++) {
@@ -83,14 +89,28 @@ int run_filter_test() {
                  << "  滤波后绝对误差 = " << after_filter_error << " m\n";
         }
 
-        // part1
+        // 找到阶跃延迟最初响应点
+        if (n>=200&&response_start_n==-1) {
+            // 要求连续3个误差小于0.05的点
+            if (after_filter_error<=0.05) {
+                in_range_count++;
+                if (in_range_count==3) {
+                    response_start_n=n-2;
+                }
+            }
+            else {
+                in_range_count=0;
+            }
+        }
+
+        // 统计part1段
         if (n<100) {
             part1_before_error_sum+=before_filter_error;
             part1_after_error_sum +=after_filter_error;
         }
 
-        // part2
-        if (n<400&&n>=300) {
+        // 统计part2段
+        if (n>=300&&n<400) {
             part2_before_error_sum+=before_filter_error;
             part2_after_error_sum +=after_filter_error;
         }
@@ -101,7 +121,7 @@ int run_filter_test() {
 
     }
 
-    // 打印两段MAE（平均绝对误差）数据
+    // 打印两段MAE（平均绝对误差）和阶跃延迟响应数据
     cout << "第 1 段（0–99）"
          << "  滤波前 MAE = " << part1_before_error_sum / 100.0 << " m"
          << "  滤波后 MAE = " << part1_after_error_sum / 100.0 << " m\n";
@@ -109,6 +129,15 @@ int run_filter_test() {
     cout << "第 2 段（300–399）"
          << "  滤波前 MAE = " << part2_before_error_sum / 100.0 << " m"
          << "  滤波后 MAE = " << part2_after_error_sum / 100.0 << " m\n";
+
+    if (response_start_n == -1) {
+        cout << "阶跃响应延迟：未达到" << endl;
+    }
+    else {
+        const double response_delay_s = (response_start_n - 200) / 100.0;
+        cout << "首次连续达标起点n = " << response_start_n
+             << "，阶跃响应延迟" << response_delay_s << " s" << endl;
+    }
 
     return 0;
 }
