@@ -6,11 +6,10 @@
 
 ## 视频演示
 
-[![前哨站视频中的装甲板检测框和候选编号](output/result_demo.gif)](output/result_preview.mp4)
+![前哨站视频中的装甲板检测框和候选编号](output/result_demo.gif)
 
 | 材料 | 内容 |
 | --- | --- |
-| [预览视频](output/result_preview.mp4) | H.264，35 秒，5.2 MB |
 | [完整标注视频](output/result.mp4) | 4210 帧，1280×1024，约 120 fps |
 | [逐帧位姿 CSV](output/pose_log.csv) | 候选编号、检测和解算状态、位姿、距离与重投影误差 |
 
