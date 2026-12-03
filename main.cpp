@@ -22,7 +22,8 @@ int main(int argc,char *argv[]) {
 
     //------------------------------视频分支-----------------------------------------
      if (filesystem::path(imagePath).extension()==".avi") {
-         return run_video(imagePath);
+         const bool mask_enabled = argc>2 && string(argv[2])=="--mask";
+         return run_video(imagePath,mask_enabled);
      }
 
     //----------------------------距离滤波实验分支--------------------------------------
