@@ -65,7 +65,7 @@ vector<Light> Photo::get_lights(const Mat &mask,const Mat &image) {
         //1.面积筛选
         double area=contourArea(contour);
         // cout << "候选面积：" << area << endl;
-        if (area<30||area>2000) {
+        if (area<25||area>2000) {
             continue;
         }
 
@@ -153,11 +153,17 @@ static vector<pair<int, int>> get_pairlights(const vector<Light> &lights) {
     vector<bool> used(lights.size(), false);
 
     for (int i = 0; i < (int)lights.size(); i++) {
-        if (used[i]) continue;
+        // 候选灯条1
+        if (used[i]==true) {
+            continue;
+        }
         const Light &l1 = lights[i];
 
         for (int j = i + 1; j < (int)lights.size(); j++) {
-            if (used[j]) continue;
+            // 候选灯条2
+            if (used[j]==true) {
+                continue;
+            }
             const Light &l2 = lights[j];
 
             if (!can_pair(l1, l2)) continue;
