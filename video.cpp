@@ -6,6 +6,7 @@
 
 #include <opencv2/opencv.hpp>
 #include <iostream>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <algorithm>
@@ -418,7 +419,7 @@ void VideoPoseStats::print_information() const{
 
 //处理后返回这一帧的候选数量
 static int process_frame(Mat &frame, int frame_id,vector<vector<Candidate>> &candidates_history,const Video &video,
-                         VideoPoseStats &stats, Mat &canva) {
+                         VideoPoseStats &stats, Mat &canva,const string &output_name) {
 
     // 1.检测
     vector<Armor> armors = detect_armors(frame);
@@ -481,7 +482,7 @@ static int process_frame(Mat &frame, int frame_id,vector<vector<Candidate>> &can
         }
 
         if (have_valid_pose==true) {                         // 保存重投影误差效果图
-            imwrite("output/reproject_"+to_string(frame_id)+".png",reproject_canva);
+            imwrite(output_name + "/reproject_" + to_string(frame_id) + ".png", reproject_canva);
         }
     }
 
@@ -505,7 +506,7 @@ static int process_frame(Mat &frame, int frame_id,vector<vector<Candidate>> &can
 
 // --------------------------------------处理视频函数----------------------------------------------
 static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_writer,ofstream &observations_csv,
-                         ofstream &states_csv,VideoPoseStats &stats,bool mask_enabled) {
+                         ofstream &states_csv,VideoPoseStats &stats,bool mask_enabled,const string &output_name) {
 
     const int MAX_DEBUG_FRAMES = 0;      // 调试用：只跑前N帧，0=跑全部
 
@@ -516,14 +517,13 @@ static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_write
 
     int last_valid_frame = -1;             // 上次的有效帧号
     double last_theta = 0.0;               // 上次写进csv的展开角
-    double last_omega = 0.0;               // 上次的角速度
+    double last_omega = 0.0;               // 上次的角速度（0表示还没有进行粗搜）
 
     int segment_id = -1;                   // 有效段的编号
     int segment_start_frame = 0;           // 这段从哪一帧开始收集拟合数据
     const double max_segment_gap_s = 1.0;  // 同一估计段允许的最大间隔
 
-    // 每块板独立保存滤波历史
-    DistanceFilter distance_filters[3];
+    DistanceFilter distance_filters[3];    // 每块板独立保存滤波历史
 
     // 1.读帧并检查
     while (cap.read(frame)) {
@@ -556,7 +556,7 @@ static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_write
         }
         else {                                                            // 正常组
             candidate_count = process_frame(frame,frame_id,candidates_history,video,
-                                            stats,canva);
+                                            stats,canva,output_name);
 
             for (const Candidate &candidate : candidates_history[frame_id]) {
                 if (candidate.pose.valid==true) {
@@ -617,9 +617,8 @@ static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_write
                 vector<int> candidate_groups(current_candidates.size(), -1); //-1表示这个候选还没有分组
 
                 const int fit_status = rotation_fit(
-                    observations, video.fps, average_position,
-                    axis_u, axis_v, axis_w, fit,
-                    frame_id, group_idx, candidate_groups);
+                     observations, video.fps, average_position,axis_u, axis_v, axis_w,
+                    fit,frame_id, group_idx, candidate_groups,last_omega);
 
                 // 获取每个候选板组号、使用标记和滤波距离
                 const char *plate_ids[] = {"plus", "middle", "minus"};
@@ -723,7 +722,7 @@ static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_write
         // 4.每333帧存一张结果图，以便检查
         if (frame_id % 333 == 0) {
             string name = "frame_" + to_string(frame_id) + ".png";
-            imwrite("output/" + name, canva);
+            imwrite(output_name + "/" + name, canva);
             cout << endl;
             cout << "存图 " << name << "（候选 " << candidate_count << " 个）" << endl;
             cout << endl;
@@ -770,7 +769,9 @@ int run_video(const string &path,bool mask_enabled) {
 
 
     // 3.创建输出视频和csv文件
-    string out_path = "output/result.mp4";
+    const string output_name = mask_enabled ? "output_masked" : "output_normal";
+    filesystem::create_directories(output_name);
+    const string out_path = output_name + "/result.mp4";
     VideoWriter video_writer(out_path,VideoWriter::fourcc('m', 'p', '4', 'v'),video.fps,Size(video.width, video.height));
     
     if (!video_writer.isOpened()) {
@@ -781,8 +782,8 @@ int run_video(const string &path,bool mask_enabled) {
     cout << endl;
 
 
-    ofstream observations_csv("output/observations.csv");
-    ofstream states_csv("output/states.csv");
+    ofstream observations_csv(output_name + "/observations.csv");
+    ofstream states_csv(output_name + "/states.csv");
     if (create_csv( observations_csv,states_csv)==false) {
         return 1;
     }
@@ -791,7 +792,7 @@ int run_video(const string &path,bool mask_enabled) {
     // 4.处理视频
     VideoPoseStats stats;
     if (process_video(cap, video,video_writer,
-        observations_csv,states_csv,stats,mask_enabled) != 0) {
+        observations_csv,states_csv,stats,mask_enabled,output_name) != 0) {
         return 1;
     }
 

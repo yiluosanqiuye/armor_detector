@@ -3,7 +3,7 @@
 using namespace cv;
 using namespace std;
 
-// PCA拟合
+// PCA估轴
 bool pca(const vector<Vec3d> &middle_ty_positions,Vec3d &aver_position,
                 Vec3d &fit_axis_u, Vec3d &fit_axis_v, Vec3d &fit_axis_w) {
 
@@ -204,6 +204,10 @@ static RotationFit search_reference_angle(const HeightRangeGroup (&groups)[3],co
 
     // 以 initial_omega 为中心，左右各试 steps_each_side 档，相邻两档相差 omega_step（rad/s）。
     for (int step = -steps_each_side; step <= steps_each_side; ++step) {
+        if (step == 0) {
+            continue;
+        }
+
         const double omega = initial_omega + step * omega_step;
 
         // 每个候选转速都重新拟合参考角和圆心，再比较 RMSE。
@@ -245,7 +249,7 @@ static Vec3d uvw_to_xyz(const Vec3d &position_uvw,const Vec3d &aver_position,
 
 int rotation_fit(const vector<Observation> &observations,double fps,const Vec3d &average_position,
                  const Vec3d &axis_u,const Vec3d &axis_v, const Vec3d &axis_w,RotationFit &result,
-                 int current_frame_id,int &group_idx,vector<int> &candidate_groups) {
+                 int current_frame_id,int &group_idx,vector<int> &candidate_groups,double &last_omega) {
 
     // 统一旋转角
     const Vec3d camera_x(1.0, 0.0, 0.0);
@@ -341,15 +345,18 @@ int rotation_fit(const vector<Observation> &observations,double fps,const Vec3d 
     // 三组观测已收集完，用全部观测搜索最佳拟合参数（寻找最佳角速度同时会得到最佳的参考角和拟合圆心）
     const int reference_frame = 0;       // 参考帧默认为0帧
 
-    // 以 0 为搜索中心，在 -5 到 +5 rad/s 内粗搜，选出拟合误差最小的一档
-    const RotationFit coarse = search_best_omega(
-    groups, axis_w, e0, e90, fps, reference_frame,
-    0.0, 0.25, 20);
+    // 以0为搜索中心，在-5 到 +5 rad/s 内粗搜，每隔 0.25 rad/s 试一档，整个过程只粗搜一次
+    if (last_omega == 0.0) {
+        const RotationFit coarse = search_best_omega(
+        groups, axis_w, e0, e90, fps, reference_frame,
+        0.0, 0.25, 20);
+        last_omega = coarse.omega;
+    }
 
-    // 在粗搜结果左右各 0.13 rad/s 内细搜，每隔 0.01 rad/s 试一档。
+    // 在上一个角速度结果左右各0.03 rad/s 内细搜，每隔 0.01 rad/s 试一档
     const RotationFit fit = search_best_omega(
         groups, axis_w, e0, e90, fps, reference_frame,
-        coarse.omega, 0.01, 13);  
+        last_omega, 0.01, 3);
 
     cout << "拟合角速度：" << fit.omega                 << " rad/s\n"
          << "拟合参考角：" << fit.angle * 180.0 / CV_PI << " 度\n"

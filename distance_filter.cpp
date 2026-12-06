@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <fstream>
+#include <filesystem>
 #include <algorithm>
 #include <cmath>
 #include <opencv2/opencv.hpp>
@@ -46,9 +47,12 @@ double DistanceFilter::update(double distance) {
 int run_filter_test() {
     DistanceFilter distance_filter;
 
-    ofstream csv("output/filter_test.csv");
+    const string csv_path = "output_filter/filter_test.csv";
+    filesystem::create_directories("output_filter");
+
+    ofstream csv(csv_path);
     if (!csv) {
-        cerr << "无法打开 output/filter_test.csv\n";
+        cerr << "无法打开 " << csv_path << '\n';
         return 1;
     }
     csv << "n,time_s,reference_m,observed_m,filtered_m\n";
@@ -90,7 +94,7 @@ int run_filter_test() {
         }
 
         // 找到阶跃延迟最初响应点
-        if (n>=200&&response_start_n==-1) {
+        if (n>=200 && response_start_n==-1) {
             // 要求连续3个误差小于0.05的点
             if (after_filter_error<=0.05) {
                 in_range_count++;

@@ -27,7 +27,7 @@ struct RotationFit {
 };
 
 
-// PCA拟合
+// PCA估轴
 bool pca(const std::vector<cv::Vec3d> &middle_ty_positions,
          cv::Vec3d &aver_position,
          cv::Vec3d &fit_axis_u,
@@ -46,4 +46,5 @@ int rotation_fit(
     RotationFit &result,
     int current_frame_id,
     int &group_idx,
-    std::vector<int> &candidate_groups);
+    std::vector<int> &candidate_groups,
+    double &last_omega);

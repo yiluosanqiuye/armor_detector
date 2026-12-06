@@ -16,8 +16,6 @@ int main(int argc,char *argv[]) {
         imagePath="images/outpost_frame.png";    // argc等于1，用默认图片
     }
 
-    //创建output目录（如果不存在的话）
-    filesystem::create_directories("output");
 
 
     //------------------------------视频分支-----------------------------------------
@@ -32,5 +30,6 @@ int main(int argc,char *argv[]) {
      }
 
     //------------------------------静态图分支-----------------------------------------
+    filesystem::create_directories("output");
          return run_image(imagePath);
 }
