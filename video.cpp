@@ -328,6 +328,101 @@ static void pose_sensitivity_test(int frame_id,const Candidate &c) {
 }
 
 
+// 拟合处理
+static void process_rotation_fit(
+    int frame_id, const Video &video, int last_valid_frame,
+    double max_segment_gap_s, int &segment_start_frame,
+    vector<vector<Candidate>> &candidates_history,
+    vector<Vec3d> &collected_middle_ty_positions,
+    DistanceFilter distance_filters[], double &last_omega,
+    string &state_status, RotationFit &state_fit,
+    Vec3d &state_axis, const char *&primary_plate_id)
+{
+    // 有效段之间的间隔超过1秒时，当前帧作为新一段起始帧
+    if (last_valid_frame >= segment_start_frame &&
+        (frame_id - last_valid_frame) / video.fps > max_segment_gap_s)
+    {
+        segment_start_frame = frame_id;
+    }
+
+    Vec3d average_position, axis_u, axis_v, axis_w;
+
+    // A.收集PCA拟合需要的中组点位置
+    for (const Candidate &candidate : candidates_history[frame_id]) {
+        if (candidate.pose.valid == true) {
+            const Vec3d &position = candidate.pose.tvec;
+            if (position[1] >= 0.33 && position[1] < 0.45) {
+                collected_middle_ty_positions.push_back(position);
+            }
+        }
+    }
+    cout << endl;
+    cout << "第" << frame_id << "帧，中ty组点数："
+         << collected_middle_ty_positions.size() << endl;
+
+    // B.利用PCA拟合获取旋转轴
+    if (pca(collected_middle_ty_positions,
+        average_position, axis_u, axis_v, axis_w) == true)
+    {
+        cout << "轴方向初值：" << axis_w << endl;
+
+        // C.收集旋转拟合需要的所有有效观测点
+        vector<Observation> observations;
+        for (int i = segment_start_frame; i <= frame_id; i++) {
+            const auto &candidates = candidates_history[i];
+            for (const Candidate &candidate : candidates) {
+                if (candidate.pose.valid == true) {
+                    observations.push_back
+                    ({candidate.frame_id,candidate.pose.tvec,
+                           candidate.candidate_id,candidate.pose.reproject_error});
+                }
+            }
+        }
+
+        // D.旋转拟合
+        RotationFit fit{};
+        int group_idx = -1;
+        auto &current_candidates = candidates_history[frame_id];
+        vector<int> candidate_groups(current_candidates.size(), -1); //-1表示这个候选还没有分组
+
+        const int fit_status = rotation_fit(
+            observations, video.fps, average_position, axis_u, axis_v, axis_w,
+            fit, frame_id, group_idx, candidate_groups, last_omega);
+
+        // 获取每个候选板组号、使用标记和滤波距离
+        const char *plate_ids[] = {"plus", "middle", "minus"};
+        for (Candidate &candidate : current_candidates) {
+
+            const int group_id = candidate_groups[candidate.candidate_id];
+
+            if (group_id < 0 || candidate.pose.valid == false) {
+                continue;
+            }
+
+            candidate.plate_id = plate_ids[group_id];
+            candidate.used_for_state = (fit_status == 0 && group_idx >= 0);
+            candidate.distance_filtered = distance_filters[group_id].update(candidate.pose.distance);
+            candidate.used_for_distance_filter = true;
+        }
+
+        // 获取到当前帧组号————initializing
+        if (group_idx >= 0) {
+            state_status = "initializing";
+            cout << "第 " << frame_id << " 帧，主板号候选 " << plate_ids[group_idx] << '\n';
+        }
+        // 能有效拟合————valid
+        if (fit_status == 0 && group_idx >= 0) {
+            state_status = "valid";
+            state_fit        = fit;
+            state_axis       = axis_w;
+            primary_plate_id = plate_ids[group_idx];
+        }
+    }
+    else {
+        cout << "拟合失败" << endl;
+    }
+}
+
 // 写观测表csv
 static void write_observations_csv(ofstream &observations_csv,int frame_id,
                                    double fps,const vector<Candidate> &candidates) {
@@ -379,6 +474,35 @@ static void write_observations_csv(ofstream &observations_csv,int frame_id,
         }
         observations_csv << endl;
     }
+}
+
+
+// 写逐帧旋转状态表csv
+static void write_states_csv(
+    ofstream &states_csv, int frame_id, double time_s,
+    const string &state_status, int segment_id,
+    const char *primary_plate_id, const RotationFit &state_fit,
+    const Vec3d &state_axis, double theta)
+{
+    states_csv << frame_id << ',' << time_s << ',' << state_status;
+
+    if (state_status == "valid") {
+        states_csv << ',' << segment_id
+                   << ',' << primary_plate_id
+                   << ',' << state_fit.center[0]
+                   << ',' << state_fit.center[1]
+                   << ',' << state_fit.center[2]
+                   << ',' << state_axis[0]
+                   << ',' << state_axis[1]
+                   << ',' << state_axis[2]
+                   << ',' << theta
+                   << ',' << state_fit.omega;
+    }
+    else {
+        states_csv << ",,,,,,,,,,";
+    }
+
+    states_csv << '\n';
 }
 
 
@@ -568,95 +692,15 @@ static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_write
 
         // 3.拟合处理
         if (state_status == "association_uncertain") {
-
-            // 有效段之间的间隔超过1秒时，当前帧作为新一段起始帧
-            if (last_valid_frame >= segment_start_frame &&
-                (frame_id - last_valid_frame) / video.fps > max_segment_gap_s)
-            {
-                segment_start_frame = frame_id;
-            }
-
-            Vec3d average_position, axis_u, axis_v,axis_w;
-
-            // A.收集PCA拟合需要的中组点位置
-            for (const Candidate &candidate : candidates_history[frame_id]) {
-                if (candidate.pose.valid==true) {
-                    const Vec3d &position = candidate.pose.tvec;
-                    if (position[1]>=0.33 && position[1]<0.45) {
-                        collected_middle_ty_positions.push_back(position);
-                    }
-                }
-            }
-            cout << endl;
-            cout << "第" << frame_id << "帧，中ty组点数："
-                 << collected_middle_ty_positions.size() << endl;
-
-            // B.利用PCA拟合获取旋转轴
-            if (pca(collected_middle_ty_positions,
-                average_position,axis_u, axis_v,axis_w)==true)
-            {
-                cout << "轴方向初值：" << axis_w << endl;
-
-                // C.收集旋转拟合需要的所有有效观测点
-                vector<Observation> observations;
-                for (int i = segment_start_frame; i <= frame_id; i++) {
-                    const auto &candidates = candidates_history[i];
-                    for (const Candidate &candidate : candidates) {
-                        if (candidate.pose.valid==true) {
-                            observations.push_back
-                            ({candidate.frame_id,candidate.pose.tvec,
-                                   candidate.candidate_id,candidate.pose.reproject_error});
-                        }
-                    }
-                }
-
-                // D.旋转拟合
-                RotationFit fit{};
-                int group_idx = -1;
-                auto &current_candidates = candidates_history[frame_id];
-                vector<int> candidate_groups(current_candidates.size(), -1); //-1表示这个候选还没有分组
-
-                const int fit_status = rotation_fit(
-                     observations, video.fps, average_position,axis_u, axis_v, axis_w,
-                    fit,frame_id, group_idx, candidate_groups,last_omega);
-
-                // 获取每个候选板组号、使用标记和滤波距离
-                const char *plate_ids[] = {"plus", "middle", "minus"};
-                for (Candidate &candidate : current_candidates) {
-
-                    const int group_id = candidate_groups[candidate.candidate_id];
-
-                    if (group_id < 0 || candidate.pose.valid == false) {
-                        continue;
-                    }
-
-                    candidate.plate_id = plate_ids[group_id];
-                    candidate.used_for_state = (fit_status == 0 && group_idx >= 0);
-                    candidate.distance_filtered = distance_filters[group_id].update(candidate.pose.distance);
-                    candidate.used_for_distance_filter = true;
-                }
-
-                // 获取到当前帧组号————initializing
-                if (group_idx >= 0) {
-                    state_status = "initializing";
-                    cout << "第 " << frame_id << " 帧，主板号候选 " << plate_ids[group_idx] << '\n';
-                }
-                // 能有效拟合————valid
-                if (fit_status == 0 && group_idx >= 0) {
-                    state_status = "valid";
-                    state_fit        = fit;
-                    state_axis       = axis_w;
-                    primary_plate_id = plate_ids[group_idx];
-
-                }
-
-            }
-            else {
-                cout << "拟合失败" << endl;
-            }
+            process_rotation_fit(
+                frame_id, video, last_valid_frame,
+                max_segment_gap_s, segment_start_frame,
+                candidates_history, collected_middle_ty_positions,
+                distance_filters, last_omega,
+                state_status, state_fit, state_axis, primary_plate_id);
         }
 
-        // E.写csv
+        // 4.写csv
         const double time_s = frame_id / video.fps;
         double theta = 0.0;
 
@@ -693,33 +737,19 @@ static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_write
             last_omega = state_fit.omega;
         }
 
+        // 分别写两张表csv
         if (!masked) {
             write_observations_csv(
                 observations_csv, frame_id, video.fps,
                 candidates_history[frame_id]);
         }
 
-        states_csv << frame_id << ',' << time_s << ',' << state_status;
+        write_states_csv(
+            states_csv, frame_id, time_s, state_status, segment_id,
+            primary_plate_id, state_fit, state_axis, theta);
 
-        if (state_status == "valid") {
-           states_csv  << ',' << segment_id
-                       << ',' << primary_plate_id
-                       << ',' << state_fit.center[0]
-                       << ',' << state_fit.center[1]
-                       << ',' << state_fit.center[2]
-                       << ',' << state_axis[0]
-                       << ',' << state_axis[1]
-                       << ',' << state_axis[2]
-                       << ',' << theta
-                       << ',' << state_fit.omega;
-        }
-        else {
-            states_csv << ",,,,,,,,,,";
-        }
 
-        states_csv << '\n';
-
-        // 4.每333帧存一张结果图，以便检查
+        // 5.每333帧存一张结果图，以便检查
         if (frame_id % 333 == 0) {
             string name = "frame_" + to_string(frame_id) + ".png";
             imwrite(output_name + "/" + name, canva);
@@ -736,7 +766,7 @@ static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_write
     }
 
 
-    // 5.判断视频是否提前结束
+    // 6.判断视频是否提前结束
     const bool reached_debug_limit = MAX_DEBUG_FRAMES > 0 && frame_id >= MAX_DEBUG_FRAMES;
     if (!reached_debug_limit && video.frame_count>0 && frame_id<video.frame_count) {
         cerr << "视频疑似提前结束，报告帧数 " << video.frame_count
