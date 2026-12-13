@@ -21,15 +21,18 @@ int main(int argc,char *argv[]) {
     //------------------------------视频分支-----------------------------------------
      if (filesystem::path(imagePath).extension()==".avi") {
          const bool mask_enabled = argc>2 && string(argv[2])=="--mask";
+         mask_enabled? cout << "屏蔽视频模式运行\n" : cout << "正常视频模式运行\n";
          return run_video(imagePath,mask_enabled);
      }
 
     //----------------------------距离滤波实验分支--------------------------------------
      if (imagePath=="--filter-test") {
+         cout << "滤波实验运行\n";
          return run_filter_test();
      }
 
     //------------------------------静态图分支-----------------------------------------
     filesystem::create_directories("output");
+         cout << "静态图模式运行\n";
          return run_image(imagePath);
 }

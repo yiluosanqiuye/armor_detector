@@ -359,8 +359,8 @@ int rotation_fit(const vector<Observation> &observations,double fps,const Vec3d 
         last_omega, 0.01, 3);
 
     cout << "拟合角速度：" << fit.omega                 << " rad/s\n"
-         << "拟合参考角：" << fit.angle * 180.0 / CV_PI << " 度\n"
-         << "拟合圆心："   << fit.center                << " m\n"
+         << "拟合圆心："   << fit.center                << "（m）\n"
+         //<< "拟合参考角：" << fit.angle * 180/CV_PI     << " 度\n"
          << "RMSE："     << fit.rmse * 100.0          << " cm\n";
 
 

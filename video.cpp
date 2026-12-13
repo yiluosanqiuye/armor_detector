@@ -11,6 +11,7 @@
 #include <sstream>
 #include <algorithm>
 #include <iomanip>
+#include <chrono>
 
 using namespace std;
 using namespace cv;
@@ -28,16 +29,17 @@ struct Video {
 // 视频位姿统计（跨帧累计）
 struct VideoPoseStats {
 
-    double tz_min            = 1e9;
-    double tz_max            = -1e9;
-    double tz_sum            = 0.0;
+    double tz_min   = 1e9;
+    double tz_max   = -1e9;
+    double tz_sum   = 0.0;
 
-    int    pnp_ok            = 0;
-    int    pnp_fail          = 0;
+    int    pnp_ok   = 0;
+    int    pnp_fail = 0;
 
-    int    processed_frames  = 0;
-    int    frames_with_armor = 0;
-    int    total_armors      = 0;
+    int    processed_frames        = 0;
+    int    frames_with_armor       = 0;
+    int    frames_with_valid_state = 0;
+    int    total_armors            = 0;
 
     // 统计位姿数据（一个候选）
     void update_pose_stats(const Pose &p);
@@ -52,13 +54,15 @@ struct VideoPoseStats {
 
 // 候选对象
 struct Candidate {
-    int   frame_id=-1;
-    int   candidate_id=-1;
-    Armor armor;
-    Pose  pose;
+    int    frame_id=-1;
+    int    candidate_id=-1;
     string plate_id = "unknown";
-    bool used_for_state = false;
-    bool used_for_distance_filter = false;
+
+    Armor  armor;
+    Pose   pose;
+
+    bool   used_for_state = false;
+    bool   used_for_distance_filter = false;
     double distance_filtered = 0.0;
 
     Candidate(){};
@@ -232,7 +236,7 @@ static void draw_information_panel(Mat &canva, int frame_id, const Video &video,
 
     y += line_h;
 
-    //第三行————编号+状态+距离
+    //第三行————编号+板号+状态+距离+重投影误差
     for (const auto& c:candidates) {
         const Armor &armor = c.armor;
         const Pose  &pose  = c.pose;
@@ -248,8 +252,10 @@ static void draw_information_panel(Mat &canva, int frame_id, const Video &video,
         //检测和位姿解算都成功
         else if (pose.valid == true) {
             ostringstream oss;
-            oss << "#" << c.candidate_id << "   PnP OK   distance = "
-                << fixed << setprecision(2) << pose.distance << " m";
+            oss << "#" << c.candidate_id << "  " << c.plate_id
+                << "  PnP OK  "
+                << fixed << setprecision(2) << pose.distance << " m"
+                << "  Err " << pose.reproject_error << " px";
             text  = oss.str();
             color = Scalar(0, 255, 0);
         }
@@ -330,21 +336,13 @@ static void pose_sensitivity_test(int frame_id,const Candidate &c) {
 
 // 拟合处理
 static void process_rotation_fit(
-    int frame_id, const Video &video, int last_valid_frame,
-    double max_segment_gap_s, int &segment_start_frame,
+    int frame_id, const Video &video,int &segment_start_frame,
     vector<vector<Candidate>> &candidates_history,
     vector<Vec3d> &collected_middle_ty_positions,
     DistanceFilter distance_filters[], double &last_omega,
     string &state_status, RotationFit &state_fit,
     Vec3d &state_axis, const char *&primary_plate_id)
 {
-    // 有效段之间的间隔超过1秒时，当前帧作为新一段起始帧
-    if (last_valid_frame >= segment_start_frame &&
-        (frame_id - last_valid_frame) / video.fps > max_segment_gap_s)
-    {
-        segment_start_frame = frame_id;
-    }
-
     Vec3d average_position, axis_u, axis_v, axis_w;
 
     // A.收集PCA拟合需要的中组点位置
@@ -357,7 +355,7 @@ static void process_rotation_fit(
         }
     }
     cout << endl;
-    cout << "第" << frame_id << "帧，中ty组点数："
+    cout << "第" << frame_id << "帧\n" <<  "中ty组点数："
          << collected_middle_ty_positions.size() << endl;
 
     // B.利用PCA拟合获取旋转轴
@@ -366,9 +364,9 @@ static void process_rotation_fit(
     {
         cout << "轴方向初值：" << axis_w << endl;
 
-        // C.收集旋转拟合需要的所有有效观测点
+        // C.收集旋转拟合需要的本段有效观测点（限制是500帧内的点）
         vector<Observation> observations;
-        for (int i = segment_start_frame; i <= frame_id; i++) {
+        for (int i = max(segment_start_frame,frame_id - 499); i <= frame_id; i++) {
             const auto &candidates = candidates_history[i];
             for (const Candidate &candidate : candidates) {
                 if (candidate.pose.valid == true) {
@@ -405,14 +403,14 @@ static void process_rotation_fit(
             candidate.used_for_distance_filter = true;
         }
 
-        // 获取到当前帧组号————initializing
+        // 能参与拟合————initializing
         if (group_idx >= 0) {
             state_status = "initializing";
-            cout << "第 " << frame_id << " 帧，主板号候选 " << plate_ids[group_idx] << '\n';
+            cout << "该帧主板号候选：" << plate_ids[group_idx] << '\n';
         }
         // 能有效拟合————valid
         if (fit_status == 0 && group_idx >= 0) {
-            state_status = "valid";
+            state_status     = "valid";
             state_fit        = fit;
             state_axis       = axis_w;
             primary_plate_id = plate_ids[group_idx];
@@ -519,23 +517,25 @@ void VideoPoseStats::update_video_stats(int candidate_count,int frame_id) {
 // 打印汇总
 void VideoPoseStats::print_information() const{
     cout << "=========================" << endl;
-    cout << "总帧数     " << processed_frames << endl;
-    cout << "有检出的帧  " << frames_with_armor << endl;
-    cout << "装甲板总数  " << total_armors << endl;
+    cout << "总帧数         "      << processed_frames        << endl;
+    cout << "有检出的帧      "      << frames_with_armor       << endl;
+    cout << "旋转状态有效帧数"       << frames_with_valid_state << endl;
+    cout << "装甲板总数      "      << total_armors            << endl;
 
     if (processed_frames > 0) {
         cout << "检出率     "
-             << (100.0 * frames_with_armor / processed_frames) << " %" << endl;
+             << (100.0 * frames_with_armor / processed_frames) << " %\n"
+             << "旋转状态有效帧占比：" << 100.0 * frames_with_valid_state / processed_frames << "%\n";
     }
 
     cout << endl;
     cout << "位姿解算成功: " << pnp_ok   << " 次" << endl;
     cout << "位姿解算失败: " << pnp_fail << " 次" << endl;
 
-    if (pnp_ok > 0) {
-        cout << "tz 范围: " << tz_min << " ~ " << tz_max
-             << " 米，平均 " << tz_sum / pnp_ok << " 米" << endl;
-    }
+    // if (pnp_ok > 0) {
+    //     cout << "tz 范围: " << tz_min << " ~ " << tz_max
+    //          << " 米，平均 " << tz_sum / pnp_ok << " 米" << endl;
+    // }
 }
 
 
@@ -555,7 +555,6 @@ static int process_frame(Mat &frame, int frame_id,vector<vector<Candidate>> &can
 
     if (armors.empty()) {                                     // 没有候选，写一行空记录
         candidates_history.emplace_back();
-        draw_information_panel(canva, frame_id, video, candidates);
         return 0;
     }
 
@@ -588,10 +587,8 @@ static int process_frame(Mat &frame, int frame_id,vector<vector<Candidate>> &can
 
     }
 
-    // 5.画信息面板
-    draw_information_panel(canva, frame_id, video, candidates);
 
-    // 6。画重投影误差效果图、打印粗略深度核对数据
+    // 5。画重投影误差效果图、打印粗略深度核对数据
     if (frame_id%333==0) {
         Mat reproject_canva=canva.clone();
         bool have_valid_pose=false;
@@ -610,7 +607,7 @@ static int process_frame(Mat &frame, int frame_id,vector<vector<Candidate>> &can
         }
     }
 
-    // 7.做敏感性实验
+    // 6.做敏感性实验
     if (frame_id == 0 || frame_id == 2331 || frame_id == 3330) {
         for (const auto &c:candidates) {
             if (c.pose.valid==false) {
@@ -643,7 +640,7 @@ static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_write
     double last_theta = 0.0;               // 上次写进csv的展开角
     double last_omega = 0.0;               // 上次的角速度（0表示还没有进行粗搜）
 
-    int segment_id = -1;                   // 有效段的编号
+    int segment_id = 0;                   // 有效段的编号
     int segment_start_frame = 0;           // 这段从哪一帧开始收集拟合数据
     const double max_segment_gap_s = 1.0;  // 同一估计段允许的最大间隔
 
@@ -692,9 +689,17 @@ static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_write
 
         // 3.拟合处理
         if (state_status == "association_uncertain") {
+            // 有效段之间的间隔超过1秒时，当前帧作为新一段起始帧
+            const double segment_gap_s = (frame_id - last_valid_frame) / video.fps;
+            if (last_valid_frame >= segment_start_frame && segment_gap_s > max_segment_gap_s)
+            {
+                segment_start_frame = frame_id;
+                segment_id++;
+                cout << "进入新一阶段拟合（段号-" << segment_id << "）" << endl;
+            }
+
             process_rotation_fit(
-                frame_id, video, last_valid_frame,
-                max_segment_gap_s, segment_start_frame,
+                frame_id, video, segment_start_frame,
                 candidates_history, collected_middle_ty_positions,
                 distance_filters, last_omega,
                 state_status, state_fit, state_axis, primary_plate_id);
@@ -708,9 +713,8 @@ static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_write
         if (state_status == "valid") {
             theta = state_fit.angle + state_fit.omega * time_s;
 
-            // 第一条有效记录的角度归到 [-π, π)
-            if (last_valid_frame < segment_start_frame) {
-                segment_id++;
+            // 把每个新段首条有效记录的角度归到 [-π, π)
+            if (!(last_valid_frame > segment_start_frame)) {
                 while (theta >= CV_PI) {
                     theta -= 2.0 * CV_PI;
                 }
@@ -718,6 +722,7 @@ static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_write
                     theta += 2.0 * CV_PI;
                 }
             }
+
             // 按上一条有效记录预测本帧角度，用它来选最近的一圈
             else {
                 const double dt = (frame_id - last_valid_frame) / video.fps;
@@ -735,6 +740,13 @@ static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_write
             last_valid_frame = frame_id;
             last_theta = theta;
             last_omega = state_fit.omega;
+
+            stats.frames_with_valid_state++;
+        }
+        if (frame_id % 500 == 0 && frame_id > 0) {
+            cout << "目前" << frame_id << "帧" << endl;
+            cout << "其中旋转状态有效帧数：" << stats.frames_with_valid_state << endl;
+            cout << endl;
         }
 
         // 分别写两张表csv
@@ -749,7 +761,10 @@ static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_write
             primary_plate_id, state_fit, state_axis, theta);
 
 
-        // 5.每333帧存一张结果图，以便检查
+        // 5.画信息面板
+        draw_information_panel(canva, frame_id, video, candidates_history[frame_id]);
+
+        // 6.每333帧存一张结果图，以便检查
         if (frame_id % 333 == 0) {
             string name = "frame_" + to_string(frame_id) + ".png";
             imwrite(output_name + "/" + name, canva);
@@ -785,6 +800,8 @@ static int process_video(VideoCapture &cap,Video &video,VideoWriter &video_write
 
 // ---------------------------------------视频主流程------------------------------------------------
 int run_video(const string &path,bool mask_enabled) {
+
+    const auto start_time = chrono::steady_clock::now();
 
     // 1.打开视频
     VideoCapture cap;
@@ -830,6 +847,13 @@ int run_video(const string &path,bool mask_enabled) {
     // 5.打印统计结果
     stats.print_information();
     video_writer.release();
+
+
+    // 6.计算总用时
+    const auto   end_time       = chrono::steady_clock::now();
+    const double elapsed_time_s = chrono::duration<double>(end_time - start_time).count();
+    cout << endl;
+    cout << "总耗时：" << elapsed_time_s << " 秒\n";
 
 
     return 0;
