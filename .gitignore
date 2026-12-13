@@ -1,8 +1,19 @@
+# 编译文件
 cmake-build-*/
-.idea/
 *.exe
 *.o
+
+# IDE 配置
+.idea/
+
+# 临时输入图片
 /input.png
-/output/input.png
-output/*.avi
-output/frame_*.png
+
+# 程序运行输出
+/output/
+/output_normal/
+/output_masked/
+/output_filter/
+
+# 临时验证结果
+/verification/
